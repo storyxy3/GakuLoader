@@ -8,6 +8,7 @@
 
 #pragma once
 #include <windows.h>
+#include "HostProcess.hpp"
 
 namespace GakuLoader {
 
@@ -18,7 +19,7 @@ void ArmStartupBoundary(bool installHooks = true);
 
 // installHooks=false keeps IL2CPP method resolution available to UnityQuit but
 // leaves runtime detours to an already active external plugin host (Localify).
-void StartHookThread(bool installHooks = true);
+void StartHookThread(bool installHooks = true, HostProcess host = HostProcess::Dmm);
 void ShutdownHooks();
 
 // QuitGuard forwards this private wake message before normal window dispatch.

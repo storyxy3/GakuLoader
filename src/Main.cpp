@@ -8,13 +8,14 @@
 
 #include <windows.h>
 #include <filesystem>
-#include <cwchar>
+#include <iterator>
 #include "Proxy.hpp"
 #include "Host.hpp"
 #include "GameHook.hpp"
 #include "QuitGuard.hpp"
 #include "DesktopUi.hpp"
 #include "HostConfig.hpp"
+#include "HostProcess.hpp"
 #include "UpdateStaging.hpp"
 
 namespace {
@@ -50,22 +51,19 @@ void ApplyPreLoadStagedUpdates(
     }
 }
 
-bool g_isGameProcess = false;
-
-bool IsGameProcess() {
+GakuLoader::HostProcess GetHostProcess() {
     wchar_t executable[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) return false;
-    const wchar_t* name = std::wcsrchr(executable, L'\\');
-    return lstrcmpiW(name ? name + 1 : executable, L"gakumas.exe") == 0;
+    if (length == 0 || length >= MAX_PATH) return GakuLoader::HostProcess::Other;
+    return GakuLoader::ChooseHostProcess(executable);
 }
 
-DWORD WINAPI LoaderStartupThread(LPVOID) {
+DWORD StartLoader(GakuLoader::HostProcess host) {
     // Runtime unload is unsupported: hooks/service pointers are process-lifetime.
     // Pin outside DllMain so an accidental FreeLibrary cannot strand detours.
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-        reinterpret_cast<LPCWSTR>(&LoaderStartupThread), &self);
+        reinterpret_cast<LPCWSTR>(&StartLoader), &self);
     wchar_t hostGuardName[96]{};
     std::swprintf(hostGuardName, std::size(hostGuardName),
         L"Local\\GakuLoader.ActiveHost.%lu", static_cast<unsigned long>(GetCurrentProcessId()));
@@ -102,7 +100,7 @@ DWORD WINAPI LoaderStartupThread(LPVOID) {
         // Arm the pre-Vuplex startup boundary and exit guard before
         // DesktopUi/ActivatePlugins spend seconds loading plugins, so Unity
         // cannot race past VuplexWebViewWindows.dll into the UI.
-        GakuLoader::ArmStartupBoundary();
+        if (host == GakuLoader::HostProcess::Dmm) GakuLoader::ArmStartupBoundary();
         GakuLoader::StartQuitGuard();
         // Desktop services must exist before activation: a plugin may bind them
         // from its activate callback.
@@ -117,23 +115,36 @@ DWORD WINAPI LoaderStartupThread(LPVOID) {
     }
 
     // Runtime resolution and main-thread pumping wait for activation to finish.
-    GakuLoader::StartHookThread();
+    GakuLoader::StartHookThread(true, host);
 
     // Ensure the exit guard stays armed even if Initialize() threw earlier.
     GakuLoader::StartQuitGuard();
     return 0;
 }
 
+DWORD WINAPI LoaderStartupThread(LPVOID) {
+    return StartLoader(GakuLoader::HostProcess::Dmm);
+}
+
+DWORD WINAPI TrueEndStartupThread(LPVOID) {
+    if (!GakuLoader::HasTrueEndOptIn(GetCommandLineW())) return 0;
+    return StartLoader(GakuLoader::HostProcess::TrueEnd);
+}
+
 } // namespace
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
+    using GakuLoader::HostProcess;
     switch (fdwReason) {
     case DLL_PROCESS_ATTACH:
         DisableThreadLibraryCalls(hinstDLL);
         GakuLoader::InitProxy();
-        g_isGameProcess = IsGameProcess();
-        if (g_isGameProcess) {
+        GakuLoader::g_hostProcess = GetHostProcess();
+        if (GakuLoader::g_hostProcess == HostProcess::Dmm) {
             const HANDLE startup = CreateThread(nullptr, 0, LoaderStartupThread, nullptr, 0, nullptr);
+            if (startup) CloseHandle(startup);
+        } else if (GakuLoader::g_hostProcess == HostProcess::TrueEnd) {
+            const HANDLE startup = CreateThread(nullptr, 0, TrueEndStartupThread, nullptr, 0, nullptr);
             if (startup) CloseHandle(startup);
         }
         break;
@@ -143,7 +154,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
         // have stopped. The OS reclaims these resources; waiting or invoking
         // plugin/IL2CPP teardown here can deadlock the process.
         if (lpvReserved != nullptr) break;
-        if (!g_isGameProcess) {
+        if (GakuLoader::g_hostProcess != HostProcess::Dmm) {
             GakuLoader::ShutdownProxy();
             break;
         }

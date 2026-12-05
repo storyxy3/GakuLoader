@@ -173,6 +173,22 @@ void Shutdown() {}
 }
 
 int main() {
+    using GakuLoader::ChooseHostProcess;
+    using GakuLoader::HasTrueEndOptIn;
+    using GakuLoader::HostProcess;
+    assert(ChooseHostProcess(LR"(C:\DMM Games\gakumas.exe)") == HostProcess::Dmm);
+    assert(ChooseHostProcess(L"GAKUMAS.EXE") == HostProcess::Dmm);
+    assert(ChooseHostProcess(LR"(C:\True End\TrueEnd.exe)") == HostProcess::TrueEnd);
+    assert(ChooseHostProcess(L"trueend.exe") == HostProcess::Other);
+    assert(ChooseHostProcess(L"OtherTrueEnd.exe") == HostProcess::Other);
+    assert(ChooseHostProcess(L"TrueEnd.exe.bak") == HostProcess::Other);
+    assert(HasTrueEndOptIn(LR"("C:\True End\TrueEnd.exe" --sample ttmr001 --gakuloader)"));
+    assert(HasTrueEndOptIn(LR"(TrueEnd.exe "--gakuloader")"));
+    assert(!HasTrueEndOptIn(L"TrueEnd.exe"));
+    assert(!HasTrueEndOptIn(L"--gakuloader"));
+    assert(!HasTrueEndOptIn(L"TrueEnd.exe --gakuloader=true --GakuLoader --gakuloader-extra"));
+    assert(!HasTrueEndOptIn(LR"(TrueEnd.exe --data "C:\bundle --gakuloader" "--gakuloader ")"));
+
     unityThread = GetCurrentThreadId();
     WNDCLASSW windowClass{};
     windowClass.lpfnWndProc = WindowProc;

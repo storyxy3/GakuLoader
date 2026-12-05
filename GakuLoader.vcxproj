@@ -103,6 +103,7 @@
     <ClInclude Include="src\UnityQuit.hpp" />
     <ClInclude Include="src\ExitDiagnosis.hpp" />
     <ClInclude Include="src\GameHook.hpp" />
+    <ClInclude Include="src\HostProcess.hpp" />
     <ClInclude Include="src\DesktopUi.hpp" />
     <ClInclude Include="src\DxgiAdapter.hpp" />
     <ClInclude Include="src\DesktopAppearance.hpp" />

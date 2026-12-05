@@ -18,12 +18,14 @@
 #include "Trace.hpp"
 #include <minhook.h>
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <cstdio>
 #include <cmath>
 #include <cwchar>
 #include <limits>
+#include <iterator>
 #include <string>
 
 namespace GakuLoader {
@@ -464,14 +466,67 @@ void Detour_LateUpdate(void* thisPtr, void* methodInfo) {
     if (ConfirmPumpThread(window)) GakuLoader::TickActor(thisPtr, g_lastDelta);
 }
 
+constexpr DWORD kTrueEndStartupTimeoutMs = 60000;
+
+bool WaitForTrueEndRuntime(ULONGLONG deadline) {
+    wchar_t name[96]{};
+    std::swprintf(name, std::size(name), L"Local\\TrueEnd.GakuLoader.RuntimeReady.v1.%lu",
+        static_cast<unsigned long>(GetCurrentProcessId()));
+    HANDLE ready = nullptr;
+    DWORD result = WAIT_TIMEOUT;
+    DWORD error = ERROR_SUCCESS;
+    while (!g_stopThread.load() && !IsShuttingDown()) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        const DWORD slice = static_cast<DWORD>((std::min)(deadline - now, 25ull));
+        if (!ready) {
+            ready = OpenEventW(SYNCHRONIZE, FALSE, name);
+            if (!ready) {
+                error = GetLastError();
+                if (error != ERROR_FILE_NOT_FOUND) {
+                    result = WAIT_FAILED;
+                    break;
+                }
+                Sleep(slice);
+                continue;
+            }
+        }
+        result = WaitForSingleObject(ready, slice);
+        if (result == WAIT_FAILED) error = GetLastError();
+        if (result != WAIT_TIMEOUT) break;
+    }
+    if (ready) CloseHandle(ready);
+    if (g_stopThread.load() || IsShuttingDown()) return false;
+    if (result == WAIT_OBJECT_0) return true;
+    if (result == WAIT_FAILED) {
+        LogError("Could not open or wait for True End runtime readiness event %ls (error=%lu); runtime callbacks stay disabled",
+            name, static_cast<unsigned long>(error));
+    } else {
+        LogError("Timed out waiting for True End runtime readiness event %ls; runtime callbacks stay disabled", name);
+    }
+    return false;
+}
+
+template <HostProcess host>
 DWORD WINAPI WorkerLoop(LPVOID) {
     struct FinishStartup {
         ~FinishStartup() { if (g_startupWorkerFinished) SetEvent(g_startupWorkerFinished); }
     } finishStartup;
     constexpr DWORD runtimePollMs = 5;
+    ULONGLONG trueEndDeadline = 0;
+    if constexpr (host == HostProcess::TrueEnd) {
+        trueEndDeadline = GetTickCount64() + kTrueEndStartupTimeoutMs;
+    }
     GakuLoader::LogInfo("GameHook thread started, waiting for GameAssembly.dll...");
 
     while (!g_stopThread.load()) {
+        if constexpr (host == HostProcess::TrueEnd) {
+            if (IsShuttingDown()) return 0;
+            if (GetTickCount64() >= trueEndDeadline) {
+                LogError("Timed out waiting for GameAssembly.dll with il2cpp_domain_get; runtime callbacks stay disabled");
+                return 0;
+            }
+        }
         g_gameAssembly = GetModuleHandleW(L"GameAssembly.dll");
         if (g_gameAssembly) {
             if (GetProcAddress(g_gameAssembly, "il2cpp_domain_get")) break;
@@ -483,19 +538,26 @@ DWORD WINAPI WorkerLoop(LPVOID) {
     GakuLoader::LogInfo("[StartupTiming] GameAssembly exports observed uptime_ms=%llu thread=%lu", Trace::UptimeMs(), GetCurrentThreadId());
     // Do not call IL2CPP, including its domain getter, before the known safe
     // standalone boundary. A mapped export is not an init-complete barrier.
-    bool preLoadBoundary = false;
-    while (!g_stopThread.load()) {
-        if (g_startupBoundarySeen && WaitForSingleObject(g_startupBoundarySeen, 0) == WAIT_OBJECT_0) {
-            preLoadBoundary = true;
-            break;
+    const char* anchor = nullptr;
+    if constexpr (host == HostProcess::TrueEnd) {
+        if (!WaitForTrueEndRuntime(trueEndDeadline)) return 0;
+        anchor = "True End managed readiness";
+    } else {
+        bool preLoadBoundary = false;
+        while (!g_stopThread.load()) {
+            if (g_startupBoundarySeen && WaitForSingleObject(g_startupBoundarySeen, 0) == WAIT_OBJECT_0) {
+                preLoadBoundary = true;
+                break;
+            }
+            if (GetModuleHandleW(L"VuplexWebViewWindows.dll")) break;
+            Sleep(runtimePollMs);
         }
-        if (GetModuleHandleW(L"VuplexWebViewWindows.dll")) break;
-        Sleep(runtimePollMs);
+        if (g_stopThread.load()) return 0;
+        anchor = preLoadBoundary ? "pre-Vuplex synchronous boundary" : "Vuplex-loaded fallback";
     }
-    if (g_stopThread.load()) return 0;
 
     GakuLoader::LogInfo("[StartupTiming] runtime bootstrap anchor=%s uptime_ms=%llu thread=%lu",
-        preLoadBoundary ? "pre-Vuplex synchronous boundary" : "Vuplex-loaded fallback", Trace::UptimeMs(), GetCurrentThreadId());
+        anchor, Trace::UptimeMs(), GetCurrentThreadId());
     il2cpp_domain_get             = reinterpret_cast<Il2CppDomainGetFn>(GetProcAddress(g_gameAssembly, "il2cpp_domain_get"));
     il2cpp_thread_attach          = reinterpret_cast<Il2CppThreadAttachFn>(GetProcAddress(g_gameAssembly, "il2cpp_thread_attach"));
     il2cpp_thread_detach          = reinterpret_cast<Il2CppThreadDetachFn>(GetProcAddress(g_gameAssembly, "il2cpp_thread_detach"));
@@ -517,7 +579,11 @@ DWORD WINAPI WorkerLoop(LPVOID) {
     }
     if (g_stopThread.load()) return 0;
     if (!domain) {
-        GakuLoader::LogError("il2cpp_domain_get returned null after the Vuplex milestone; runtime callbacks stay disabled");
+        if constexpr (host == HostProcess::TrueEnd) {
+            GakuLoader::LogError("il2cpp_domain_get returned null after True End managed readiness; runtime callbacks stay disabled");
+        } else {
+            GakuLoader::LogError("il2cpp_domain_get returned null after the Vuplex milestone; runtime callbacks stay disabled");
+        }
         return 0;
     }
     LogInfo("[StartupTiming] IL2CPP domain observed at safe anchor uptime_ms=%llu thread=%lu", Trace::UptimeMs(), GetCurrentThreadId());
@@ -578,8 +644,10 @@ DWORD WINAPI WorkerLoop(LPVOID) {
 
     // Diagnostics are a policy of their own: a failure here is reported and
     // never blocks plugins that were already activated.
-    if (!InstallDiagnosticBoundary()) {
-        GakuLoader::LogWarn("[GameHook] diagnostic boundary unavailable; plugins keep running unfiltered");
+    if constexpr (host == HostProcess::Dmm) {
+        if (!InstallDiagnosticBoundary()) {
+            GakuLoader::LogWarn("[GameHook] diagnostic boundary unavailable; plugins keep running unfiltered");
+        }
     }
 
     // 1. Resolve readers; never detour passive Time getters or call them here.
@@ -738,10 +806,15 @@ void ArmStartupBoundary(bool installHooks) {
     }
 }
 
-void StartHookThread(bool installHooks) {
+void StartHookThread(bool installHooks, HostProcess host) {
     g_stopThread.store(false);
-    ArmStartupBoundary(installHooks);
-    g_hookThreadHandle = CreateThread(nullptr, 0, WorkerLoop, nullptr, 0, nullptr);
+    if (host == HostProcess::TrueEnd) {
+        g_installHooks.store(installHooks, std::memory_order_release);
+        g_hookThreadHandle = CreateThread(nullptr, 0, WorkerLoop<HostProcess::TrueEnd>, nullptr, 0, nullptr);
+    } else {
+        ArmStartupBoundary(installHooks);
+        g_hookThreadHandle = CreateThread(nullptr, 0, WorkerLoop<HostProcess::Dmm>, nullptr, 0, nullptr);
+    }
     if (!g_hookThreadHandle && g_startupWorkerFinished) SetEvent(g_startupWorkerFinished);
 }
 
