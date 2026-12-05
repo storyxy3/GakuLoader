@@ -49,6 +49,7 @@ std::vector<void*> g_retiredOwners;
 std::vector<std::pair<void*, std::thread::id>> g_activeCallbacks;
 LeaseRecord g_activeLease{};
 LeaseRecord g_pendingLease{};
+bool g_trueEndDirectorCameraActive = false;
 bool g_hasBaseline{false};
 void* g_baselineCamera{nullptr};
 GakuCameraStateV1 g_nativeBaseline{};
@@ -599,6 +600,11 @@ GakuStatus AuthAcquireLease(void* owner, void* camera, uint32_t resourceMask,
         if (!CheckOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
         ops = g_ops;
         if (!OnMainThreadAllowed(ops)) return GAKU_E_CAMERA_WRONG_THREAD;
+        if (g_trueEndDirectorCameraActive) {
+            LogWarn("[CameraCoordinator] lease refused owner=%s incumbent=True End director",
+                OwnerDisplayIdLocked(owner).c_str());
+            return GAKU_E_CONFLICT;
+        }
         if (!targetCamera && ops.isReady && ops.isReady() && ops.getMainCamera) {
             targetCamera = ops.getMainCamera();
         }
@@ -1028,6 +1034,21 @@ bool IsRequested() noexcept {
     return g_requested.load(std::memory_order_acquire);
 }
 
+bool SetTrueEndDirectorCameraActive(bool active) {
+    std::lock_guard<std::mutex> lock(g_coordMutex);
+    if (active && (g_activeLease.state == GAKU_CAMERA_LEASE_ACTIVE ||
+        g_pendingLease.state == GAKU_CAMERA_LEASE_PENDING || g_pendingMainRestore)) {
+        return false;
+    }
+    g_trueEndDirectorCameraActive = active;
+    return true;
+}
+
+bool IsTrueEndDirectorCameraActive() {
+    std::lock_guard<std::mutex> lock(g_coordMutex);
+    return g_trueEndDirectorCameraActive;
+}
+
 void BindRuntimeOps(const RuntimeOps& ops) noexcept {
     std::lock_guard<std::mutex> lock(g_coordMutex);
     g_ops = ops;
@@ -1175,6 +1196,7 @@ void Shutdown() {
     g_activeCallbacks.clear();
     g_activeLease = {};
     g_pendingLease = {};
+    g_trueEndDirectorCameraActive = false;
     g_hasBaseline = false;
     g_baselineCamera = nullptr;
     g_nativeBaseline = {};
@@ -1410,6 +1432,7 @@ void ResetForTest() noexcept {
     g_activeCallbacks.clear();
     g_activeLease = {};
     g_pendingLease = {};
+    g_trueEndDirectorCameraActive = false;
     g_hasBaseline = false;
     g_baselineCamera = nullptr;
     g_nativeBaseline = {};

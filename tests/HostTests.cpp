@@ -1131,9 +1131,15 @@ int wmain(int argc, wchar_t** argv) {
 
         uint64_t leaseA = 0, epoch = 0;
         uint32_t lstate = 0;
+        assert(GakuLoader::CameraCoord::SetTrueEndDirectorCameraActive(true));
+        assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
+            GAKU_CAMERA_ACQUIRE_FORCE_PREEMPT, &leaseA, &lstate, &epoch) == GAKU_E_CONFLICT);
+        assert(leaseA == 0 && lstate == GAKU_CAMERA_LEASE_NONE);
+        assert(GakuLoader::CameraCoord::SetTrueEndDirectorCameraActive(false));
         assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
             GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseA, &lstate, &epoch) == GAKU_OK);
         assert(leaseA != 0 && lstate == GAKU_CAMERA_LEASE_ACTIVE);
+        assert(!GakuLoader::CameraCoord::SetTrueEndDirectorCameraActive(true));
 
         // Submit desired state from A; low-level unleased write from B must be rejected!
         GakuCameraDesiredStateV1 desiredA{

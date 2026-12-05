@@ -9,6 +9,7 @@
 #include "Host.hpp"
 #include "HostContracts.hpp"
 #include "HostConfig.hpp"
+#include "HostProcess.hpp"
 #include "LogLevel.hpp"
 #include "ActorEntry.hpp"
 #include "CameraCoordinator.hpp"
@@ -1555,6 +1556,41 @@ GakuStatus UnregisterInputCaptureProbe(void* context) {
         g_inputCaptureProbes.end());
     return GAKU_OK;
 }
+// Version 1 of the GakuActors and Localify free-camera control tables. Their
+// fallback enables direct camera writes and does not take an authority lease.
+struct FreeCameraControlV1 {
+    uint32_t abiVersion;
+    uint32_t structSize;
+    GakuStatus (*setEnabled)(uint32_t);
+    uint32_t (*isEnabled)();
+    uint32_t (*protectionReady)();
+    void (*stats)(uint64_t*, uint64_t*, uint64_t*);
+};
+constexpr char kActorsCameraControl[] = "gakuactors.camera-core";
+constexpr char kLocalifyCameraControl[] = "gakulocalify.free-camera-control";
+
+FreeCameraControlV1 ReadFreeCameraControl(const char* name) {
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    const auto found = g_services.find(name);
+    if (found == g_services.end() || found->second.table.size() != sizeof(FreeCameraControlV1)) return {};
+    FreeCameraControlV1 control{};
+    if (CopyServiceTable(found->second.table.data(), static_cast<uint32_t>(found->second.table.size()),
+            1, sizeof(control), &control) != GAKU_OK) return {};
+    return control;
+}
+
+template <const char* service>
+GakuStatus SetTrueEndFreeCameraEnabled(uint32_t enabled) {
+    if (!IsMainThread(nullptr)) return GAKU_E_CAMERA_WRONG_THREAD;
+    if (enabled && IsShuttingDown()) return GAKU_E_SHUTTING_DOWN;
+    if (enabled && CameraCoord::IsTrueEndDirectorCameraActive()) {
+        HostLogWarn("[CameraCoordinator] free camera refused service=%s incumbent=True End director", service);
+        return GAKU_E_CONFLICT;
+    }
+    const auto control = ReadFreeCameraControl(service);
+    return control.setEnabled ? control.setEnabled(enabled) : GAKU_E_UNAVAILABLE;
+}
+
 GakuStatus QueryService(void* context, const char* name, uint32_t version, uint32_t size, void* output) {
     if (!context || !name || !name[0] || !output) return GAKU_E_INVALID_ARGUMENT;
     // Built-in tables contain no mutable plugin-domain state. Each owner gets
@@ -1689,6 +1725,19 @@ GakuStatus QueryService(void* context, const char* name, uint32_t version, uint3
     if (!static_cast<PluginOwner*>(context)->accepting) return GAKU_E_SHUTTING_DOWN;
     const auto found = g_services.find(name);
     if (found == g_services.end()) return GAKU_E_UNAVAILABLE;
+    if (g_hostProcess == HostProcess::TrueEnd && version == 1 &&
+        found->second.table.size() == sizeof(FreeCameraControlV1)) {
+        const bool actors = strcmp(name, kActorsCameraControl) == 0;
+        if (actors || strcmp(name, kLocalifyCameraControl) == 0) {
+            FreeCameraControlV1 control{};
+            std::memcpy(&control, found->second.table.data(), sizeof(control));
+            if (control.setEnabled) {
+                control.setEnabled = actors ? SetTrueEndFreeCameraEnabled<kActorsCameraControl> :
+                    SetTrueEndFreeCameraEnabled<kLocalifyCameraControl>;
+            }
+            return CopyServiceTable(&control, sizeof(control), version, size, output);
+        }
+    }
     return CopyServiceTable(found->second.table.data(), static_cast<uint32_t>(found->second.table.size()),
         version, size, output);
 }
@@ -2614,6 +2663,23 @@ void LaunchUpdaterIfArmed() {
     }
 }
 const std::vector<LoadedPlugin>& GetLoadedPlugins() { return g_plugins; }
+
+// Both the director and the plugin camera controls call this bridge or the
+// wrapped service on Unity's main thread.
+extern "C" __declspec(dllexport) BOOL WINAPI GakuLoaderSetTrueEndDirectorCameraActive(BOOL active) noexcept {
+    if (g_hostProcess != HostProcess::TrueEnd || (active && IsShuttingDown())) return FALSE;
+    try {
+        if (active) {
+            for (const char* service : {kActorsCameraControl, kLocalifyCameraControl}) {
+                const auto control = ReadFreeCameraControl(service);
+                if (control.isEnabled && control.isEnabled()) return FALSE;
+            }
+        }
+        return CameraCoord::SetTrueEndDirectorCameraActive(active != FALSE) ? TRUE : FALSE;
+    } catch (...) {
+        return FALSE;
+    }
+}
 
 #if defined(GAKULOADER_TEST_SEAMS)
 void SetHookEnableObserverForTest(void (*observer)(uint32_t)) { g_hookEnableObserver = observer; }

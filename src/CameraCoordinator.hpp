@@ -32,6 +32,11 @@ struct RuntimeOps {
 void MarkRequested() noexcept;
 bool IsRequested() noexcept;
 
+// The True End director writes its own pose in managed render callbacks.
+// Reserve the camera without installing or enabling any native camera writes.
+bool SetTrueEndDirectorCameraActive(bool active);
+bool IsTrueEndDirectorCameraActive();
+
 // Called by CameraRuntimeHooks after resolving IL2CPP & installing hooks,
 // or by unit tests with synthetic ops.
 void BindRuntimeOps(const RuntimeOps& ops) noexcept;
