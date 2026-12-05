@@ -410,7 +410,8 @@ bool TryHookRenderBoundaryTarget(void* target, void* detour, void** original,
 }
 
 void EnsureRenderFrameHook() {
-    if (RenderFrame::Count() == 0) return;
+    // True End publishes its completed Live output from the managed host.
+    if (g_hostProcess == HostProcess::TrueEnd || RenderFrame::Count() == 0) return;
     if (s_doRenderLoopAttempted.exchange(true, std::memory_order_acq_rel)) return;
 
     void* managerKlass = FindClassWithOptionalDll("UnityEngine.CoreModule", "UnityEngine.Rendering", "RenderPipelineManager");
@@ -748,6 +749,24 @@ bool HandleFramePumpMessage(HWND window, UINT message, WPARAM, LPARAM) {
     g_wakePending.store(false, std::memory_order_release);
     if (window == g_pumpWindow.load(std::memory_order_acquire)) PumpFrame(window);
     return true;
+}
+
+extern "C" __declspec(dllexport) void WINAPI GakuLoaderNotifyTrueEndRenderFrame(BOOL afterRender) noexcept {
+    if (g_hostProcess != HostProcess::TrueEnd || !g_installHooks.load(std::memory_order_acquire) ||
+        HooksDisabledForDiagnosis() || g_stopThread.load(std::memory_order_acquire) ||
+        IsShuttingDown() || !IsRuntimeReady()) return;
+    if (!ConfirmPumpThread(g_pumpWindow.load(std::memory_order_acquire))) return;
+
+    try {
+        if (RenderFrame::GetHookState() != RenderFrame::HookState::Active) {
+            if (RenderFrame::Count() == 0) return;
+            RenderFrame::SetHookState(RenderFrame::HookState::Active);
+            LogInfo("[RenderFrame] Using True End Live output boundary");
+        }
+        RenderFrame::InvokePhase(afterRender != FALSE, 1);
+    } catch (...) {
+        LogError("[RenderFrame] True End Live output dispatch failed (afterRender=%d)", afterRender);
+    }
 }
 
 // 供 UnityQuit.cpp 使用的 IL2CPP 解析入口。
