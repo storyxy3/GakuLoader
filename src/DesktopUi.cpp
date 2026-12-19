@@ -11,12 +11,14 @@
 #include "DesktopAppearance.hpp"
 #include "DesktopFileDrop.hpp"
 #include "Host.hpp"
+#include "HostConfig.hpp"
 #include "Hotkeys.hpp"
 #include "DesktopFonts.hpp"
 #include "ManagerStrings.hpp"
 #include "DxgiAdapter.hpp"
 #include "WebView2Ui.hpp"
 #include "ManagerBridge.hpp"
+#include "LoaderVersion.h"
 #include "GakuWebPanel.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -1303,12 +1305,12 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
     ImGui::TextWrapped("%s", T(Key::NextStart)); ImGui::Spacing();
     ImGui::BeginDisabled(!loaded);
     if (ImGui::Checkbox(T(Key::Console), &console)) g_managerAction = [] {
-        g_saveFailed = !WritePrivateProfileStringW(L"host", L"console", console ? L"true" : L"false", ConfigPath().c_str());
+        g_saveFailed = !WriteConfigValue(ConfigPath(), L"host", L"console", console ? L"true" : L"false");
         if (g_saveFailed) console = !console;
     };
     InspectUiItem("settings.Console", console ? "true" : "false");
     if (ImGui::Checkbox(T(Key::Trace), &trace)) g_managerAction = [] {
-        g_saveFailed = !WritePrivateProfileStringW(L"diagnostics", L"trace", trace ? L"true" : L"false", ConfigPath().c_str());
+        g_saveFailed = !WriteConfigValue(ConfigPath(), L"diagnostics", L"trace", trace ? L"true" : L"false");
         if (g_saveFailed) trace = !trace;
     };
     InspectUiItem("settings.Trace", trace ? "true" : "false");
@@ -1355,8 +1357,8 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
         auto& plugin = plugins[i];
         if (ImGui::Checkbox(plugin.label.c_str(), &plugin.enabled)) g_managerAction = [i] {
             auto& value = plugins[i];
-            g_saveFailed = !WritePrivateProfileStringW(L"plugins", value.filename.c_str(),
-                value.enabled ? L"true" : L"false", ConfigPath().c_str());
+            g_saveFailed = !WriteConfigValue(ConfigPath(), L"plugins", value.filename.c_str(),
+                value.enabled ? L"true" : L"false");
             if (g_saveFailed) value.enabled = !value.enabled;
         };
         InspectUiItem("settings.Plugin", plugin.label.c_str());
@@ -1620,6 +1622,17 @@ void DrawHostShell(bool pluginGateHeld) {
         if (!g_hostSnapshot.pendingUpdateSummary.empty() && ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%s", g_hostSnapshot.pendingUpdateSummary.c_str());
         }
+    }
+    {
+        const char* const versionText = "v" GAKULOADER_VERSION_STRING;
+        const float versionWidth = ImGui::CalcTextSize(versionText).x;
+        ImGui::SameLine();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > versionWidth) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - versionWidth));
+        }
+        ImGui::TextDisabled("%s", versionText);
+        InspectUiItem("footer.Version", versionText);
     }
     ImGui::End();
 }
@@ -2397,6 +2410,7 @@ DWORD WorkerBody() {
         if (render) {
             const double nowMs = NowMs();
             const bool selectedChangedAwayFromWeb = wasWebViewActive && (g_selectedPlugin != lastRenderedPlugin);
+            const bool resetGap = becameVisible || webIdleSkipping || selectedChangedAwayFromWeb;
             bool needRenderFrame = true;
             if (g_webViewActive.load(std::memory_order_acquire) && !forceTestFrames) {
                 if (windowMessagePumped || g_resizeWidth || g_resizeHeight || g_fontsDirty ||
@@ -2426,7 +2440,7 @@ DWORD WorkerBody() {
 
             if (needRenderFrame) {
                 RefreshClipboard();
-                if (!RenderFrame(becameVisible || webIdleSkipping || selectedChangedAwayFromWeb)) {
+                if (!RenderFrame(resetGap)) {
                     LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
                     break;
                 }

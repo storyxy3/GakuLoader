@@ -12,6 +12,7 @@
 #include "ManagerStrings.hpp"
 #include "HostConfig.hpp"
 #include "PluginMetadata.hpp"
+#include "LoaderVersion.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -155,7 +156,8 @@ json Backend::SnapshotJson(const DesktopHostSnapshot& snapshot) const {
     for (const auto& file : snapshot.auxiliaryFiles) {
         auxFiles.push_back(Narrow(file));
     }
-    return json{{"available", true}, {"plugins", plugins}, {"pluginFiles", files},
+    return json{{"available", true}, {"loaderVersion", GAKULOADER_VERSION_STRING},
+        {"plugins", plugins}, {"pluginFiles", files},
         {"auxiliaryFiles", auxFiles}, {"runtimeReady", snapshot.runtimeReady},
         {"shuttingDown", snapshot.shuttingDown}, {"activated", snapshot.activated}};
 }
@@ -219,7 +221,8 @@ void Backend::RegisterHandlers() {
     b.Register("host.snapshot", [this](const json&) {
         DesktopHostSnapshot snapshot;
         if (!ctx_.snapshot || !ctx_.snapshot(snapshot))
-            return Result::Ok(json{{"available", false}, {"plugins", json::array()},
+            return Result::Ok(json{{"available", false}, {"loaderVersion", GAKULOADER_VERSION_STRING},
+                {"plugins", json::array()},
                 {"pluginFiles", json::array()}, {"auxiliaryFiles", json::array()},
                 {"runtimeReady", false}, {"shuttingDown", ctx_.shuttingDown && ctx_.shuttingDown()},
                 {"activated", false}});
@@ -368,16 +371,14 @@ void Backend::RegisterHandlers() {
 
     b.Register("settings.setConsole", [this, config](const json& params) {
         const bool enabled = RequireBool(params, "enabled");
-        const bool ok = WritePrivateProfileStringW(L"host", L"console", enabled ? L"true" : L"false",
-            config.c_str()) != FALSE;
+        const bool ok = WriteConfigValue(config, L"host", L"console", enabled ? L"true" : L"false");
         PushSettingsResult(ok, "console");
         if (!ok) return Result::Fail("save_failed", "Could not save the configuration.");
         return Result::Ok(json{{"console", enabled}});
     });
     b.Register("settings.setTrace", [this, config](const json& params) {
         const bool enabled = RequireBool(params, "enabled");
-        const bool ok = WritePrivateProfileStringW(L"diagnostics", L"trace", enabled ? L"true" : L"false",
-            config.c_str()) != FALSE;
+        const bool ok = WriteConfigValue(config, L"diagnostics", L"trace", enabled ? L"true" : L"false");
         PushSettingsResult(ok, "trace");
         if (!ok) return Result::Fail("save_failed", "Could not save the configuration.");
         return Result::Ok(json{{"trace", enabled}});
@@ -392,8 +393,7 @@ void Backend::RegisterHandlers() {
         const bool known = std::any_of(snapshot.pluginFiles.begin(), snapshot.pluginFiles.end(),
             [&](const std::wstring& file) { return lstrcmpiW(file.c_str(), wide.c_str()) == 0; });
         if (!known) return Result::Fail("unknown_plugin", "Plugin file was not discovered.");
-        const bool ok = WritePrivateProfileStringW(L"plugins", Widen(filename).c_str(),
-            enabled ? L"true" : L"false", config.c_str()) != FALSE;
+        const bool ok = WriteConfigValue(config, L"plugins", wide.c_str(), enabled ? L"true" : L"false");
         PushSettingsResult(ok, filename);
         if (!ok) return Result::Fail("save_failed", "Could not save the configuration.");
         return Result::Ok(json{{"filename", filename}, {"enabled", enabled}});

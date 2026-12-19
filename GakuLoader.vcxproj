@@ -80,6 +80,7 @@
     <ClInclude Include="include\GakuCamera.h" />
     <ClInclude Include="include\GakuCameraAuthority.h" />
     <ClInclude Include="include\GakuRenderCoordination.h" />
+    <ClInclude Include="include\GakuShadowPass.h" />
     <ClInclude Include="include\GakuSharedHooks.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
     <ClInclude Include="include\GakuPluginManagement.h" />
@@ -96,6 +97,7 @@
     <ClInclude Include="src\Host.hpp" />
     <ClInclude Include="src\HostConfig.hpp" />
     <ClInclude Include="src\HostContracts.hpp" />
+    <ClInclude Include="src\LoaderVersion.h" />
     <ClInclude Include="src\Proxy.hpp" />
     <ClInclude Include="src\Trace.hpp" />
     <ClInclude Include="src\Hotkeys.hpp" />
