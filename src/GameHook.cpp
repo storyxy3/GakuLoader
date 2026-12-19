@@ -699,14 +699,6 @@ DWORD WINAPI WorkerLoop(LPVOID) {
         return 0;
     }
 
-    // Diagnostics are a policy of their own: a failure here is reported and
-    // never blocks plugins that were already activated.
-    if constexpr (host == HostProcess::Dmm) {
-        if (host == HostProcess::Dmm && !InstallDiagnosticBoundary()) {
-            GakuLoader::LogWarn("[GameHook] diagnostic boundary unavailable; plugins keep running unfiltered");
-        }
-    }
-
     // 1. Resolve readers; never detour passive Time getters or call them here.
     // Window-thread wake messages provide progress even without any actors.
     void* timeClass = FindClass("UnityEngine.CoreModule.dll", "UnityEngine", "Time");
