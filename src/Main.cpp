@@ -8,7 +8,9 @@
 
 #include <windows.h>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
+#include <nlohmann/json.hpp>
 #include "Proxy.hpp"
 #include "Host.hpp"
 #include "GameHook.hpp"
@@ -56,6 +58,29 @@ GakuLoader::HostProcess GetHostProcess() {
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) return GakuLoader::HostProcess::Other;
     return GakuLoader::ChooseHostProcess(executable);
+}
+
+// The simulator keeps its loader switch in TrueEnd.json beside the executable.
+bool HasTrueEndPreference() noexcept {
+    try {
+        wchar_t executable[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH) return false;
+        std::ifstream file(std::filesystem::path(executable).parent_path() / L"TrueEnd.json", std::ios::binary);
+        if (!file) return false;
+        const auto settings = nlohmann::json::parse(file, nullptr, false, true);
+        if (!settings.is_object()) return false;
+        const auto loader = settings.find("loader");
+        return loader != settings.end() && loader->is_boolean() && loader->get<bool>();
+    } catch (...) {
+        return false;
+    }
+}
+
+// Decided once, so the host and the loader cannot disagree if the file changes later.
+bool IsTrueEndOptedIn() {
+    static const bool enabled = GakuLoader::HasTrueEndOptIn(GetCommandLineW()) || HasTrueEndPreference();
+    return enabled;
 }
 
 DWORD StartLoader(GakuLoader::HostProcess host) {
@@ -127,11 +152,15 @@ DWORD WINAPI LoaderStartupThread(LPVOID) {
 }
 
 DWORD WINAPI TrueEndStartupThread(LPVOID) {
-    if (!GakuLoader::HasTrueEndOptIn(GetCommandLineW())) return 0;
+    if (!IsTrueEndOptedIn()) return 0;
     return StartLoader(GakuLoader::HostProcess::TrueEnd);
 }
 
 } // namespace
+
+extern "C" __declspec(dllexport) BOOL WINAPI GakuLoaderIsTrueEndOptedIn() noexcept {
+    return GakuLoader::g_hostProcess == GakuLoader::HostProcess::TrueEnd && IsTrueEndOptedIn() ? TRUE : FALSE;
+}
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     using GakuLoader::HostProcess;
